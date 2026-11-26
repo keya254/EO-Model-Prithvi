@@ -29,56 +29,36 @@ volumes.
 - [ ] Build the Murang'a HLS/Sentinel-2 seasonal composites + field labels
 - [ ] Fine-tune + spatially-independent validation
 
-## Hardware reality
+## Recommended hardware
 
-This machine is an **Intel i7 Mac, CPU only, 16 GB RAM** (newest torch wheel is 2.2.2,
-no CUDA, no MPS). CPU is fine for data prep, inference on small tiles, and smoke tests,
-but **not** for training 300M params on 11.8 GB of chips. Do real training on
-**Colab T4** (see the Prithvi example notebook) or any Linux CUDA host.
+Full training needs a CUDA GPU; the rest of the pipeline runs anywhere. The best setup
+depends on what you are doing:
 
-## Setup
+| Goal | Recommended hardware | Notes |
+| --- | --- | --- |
+| Full training (best default) | **Modal NVIDIA A10G (24 GB)** | Used for the baseline: 30 epochs in ~1.5 GPU-hours, ~$1.10/GPU-hour |
+| Faster experiments / bigger batches | **A100 40–80 GB** or **H100** | Best if you want to unfreeze the backbone or train the Murang'a model |
+| Budget training / smoke tests | **L4 (24 GB)** or **T4 (16 GB)** | Use `batch_size` 4–8 and fewer epochs to sanity-check |
+| Data prep, inference, CPU smoke test | Any laptop/desktop, 16 GB+ RAM | No GPU required |
+| Storage | ~30–40 GB free | 11.8 GB dataset + ~5 GB of checkpoints |
+
+Recommendations:
+
+- **Run training on Modal** (or another on-demand CUDA provider). You do not need a
+  local GPU, and CPU training of 300M parameters is not practical.
+- Use **mixed precision (`16-mixed`)** and **8 dataloader workers** — both are already
+  set in the configs.
+- Start with an **A10G** for the baseline, then move to an **A100/H100** for the
+  Murang'a fine-tune or longer runs.
+- Keep the dataset and checkpoints in persistent Volumes so runs are resumable.
+
+## Best way to run this project (Modal)
+
+`modal_app.py` runs download + training on Modal GPUs with persistent Volumes, so the
+11.8 GB dataset, Hugging Face cache, and checkpoints survive between runs.
 
 ```bash
 uv venv --python 3.11 .venv
-uv pip install --python .venv/bin/python -e .
-```
-
-## Quick start (CPU smoke test, ~1 min)
-
-```bash
-.venv/bin/python scripts/make_synthetic_dataset.py --out data/synthetic
-.venv/bin/terratorch fit -c configs/synthetic_smoke.yaml
-```
-
-This builds the 305M model, runs one training + validation batch, and proves the
-full config/data/dataloader/task path works.
-
-## Reproduce the official baseline
-
-Data: <https://huggingface.co/datasets/ibm-nasa-geospatial/multi-temporal-crop-classification>
-(~11.8 GB, public: 13-class US crop chips, 6 HLS bands x 3 dates).
-
-```bash
-.venv/bin/python scripts/download_baseline_data.py --out data/multicrop
-# On a GPU host only:
-terratorch fit -c configs/multicrop_300m_tl.yaml
-```
-
-The config is the NASA-IMPACT `multicrop.yaml` updated to the **300M-TL** backbone
-(uses time + location metadata; SelectIndices `5,11,17,23`).
-
-If you only want to unblock the pipeline locally, download the validation split:
-
-```bash
-.venv/bin/python scripts/download_baseline_data.py --out data/multicrop --split validation
-```
-
-## Train on Modal.com (recommended for the real runs)
-
-`modal_app.py` runs download + training on Modal GPUs with persistent Volumes, so the
-11.8 GB dataset and checkpoints survive between runs.
-
-```bash
 uv pip install --python .venv/bin/python -e ".[modal]"
 .venv/bin/modal setup                       # one-time browser login
 
@@ -95,6 +75,16 @@ uv pip install --python .venv/bin/python -e ".[modal]"
 .venv/bin/modal run modal_app.py::upload_hf
 ```
 
+- The GPU is set in `@app.function(gpu="A10G", ...)`. Swap to `"T4"` / `"L4"` for
+  cheaper sanity checks, or `"A100"` / `"H100"` for faster runs.
+- Training reads `/data/multicrop`, writes checkpoints and TensorBoard logs directly to
+  `/outputs`, and caches pretrained weights in the `muranga-hf-cache` Volume.
+- All settings (batch size, epochs, data root, devices) are overridden from the CLI, so
+  the YAML stays the source of truth for the model and data pipeline.
+- For the Murang'a model:
+  `.venv/bin/modal run modal_app.py::train --config configs/muranga_300m_tl.yaml --epochs 50`
+  once `data/muranga` exists in the Volume.
+
 ### Baseline results (30 epochs, A10G)
 
 | Epoch | Val loss | mIoU | F1 | Pixel accuracy |
@@ -106,14 +96,41 @@ uv pip install --python .venv/bin/python -e ".[modal]"
 Checkpoints for epochs 9, 19 and 29 are committed to the `muranga-outputs` Volume;
 the epoch 29 full checkpoint and state dict are also on Hugging Face.
 
-- GPU is set in the `@app.function(gpu="A10G", ...)` decorator. Cheaper: `"T4"`;
-  faster: `"A100"` / `"H100"`.
-- Approx. cost on A10G is ~$1.10/GPU-hour, so Modal credits go a long way for a
-  30-epoch baseline. Use `T4` first to sanity-check the run.
-- Training uses `/data/multicrop` and writes to `/outputs`; the command overrides
-  `data_root`, `batch_size`, `default_root_dir`, `max_epochs`, and `devices`.
-- For the Murang'a model: `.venv/bin/modal run modal_app.py::train --config configs/muranga_300m_tl.yaml --epochs 50`
-  once `data/muranga` exists in the Volume.
+## Local setup
+
+```bash
+uv venv --python 3.11 .venv
+uv pip install --python .venv/bin/python -e .
+```
+
+## Quick start (CPU smoke test, ~1 min)
+
+```bash
+.venv/bin/python scripts/make_synthetic_dataset.py --out data/synthetic
+.venv/bin/terratorch fit -c configs/synthetic_smoke.yaml
+```
+
+This builds the 305M model, runs one training + validation batch, and proves the
+full config/data/dataloader/task path works without a GPU.
+
+## Reproduce the baseline on any GPU host
+
+Data: <https://huggingface.co/datasets/ibm-nasa-geospatial/multi-temporal-crop-classification>
+(~11.8 GB, public: 13-class US crop chips, 6 HLS bands x 3 dates).
+
+```bash
+.venv/bin/python scripts/download_baseline_data.py --out data/multicrop
+terratorch fit -c configs/multicrop_300m_tl.yaml
+```
+
+The config is the NASA-IMPACT `multicrop.yaml` updated to the **300M-TL** backbone
+(uses time + location metadata; SelectIndices `5,11,17,23`).
+
+If you only want to unblock the pipeline, download the validation split:
+
+```bash
+.venv/bin/python scripts/download_baseline_data.py --out data/multicrop --split validation
+```
 
 ## Murang'a model
 
@@ -145,7 +162,7 @@ configs/
   muranga_300m_tl.yaml     # Murang'a 13-class target model
   muranga_classes.yaml     # class id -> name
   synthetic_smoke.yaml     # fast CPU pipeline test
-modal_app.py               # Modal.com download + GPU training
+modal_app.py               # Modal.com download + GPU training + HF upload
 scripts/
   make_synthetic_dataset.py
   download_baseline_data.py
@@ -155,8 +172,7 @@ outputs/                   # gitignored checkpoints/logs
 
 ## Next steps
 
-1. Download the real baseline data and, on a GPU, train + evaluate it (sanity check).
-2. Build the Murang'a HLS seasonal composites and collect 300-600 labelled field polygons.
-3. Fine-tune `muranga_300m_tl.yaml`, compare against a Random Forest / XGBoost baseline,
-   and report per-class / per-stratum metrics + an uncertainty map.
-4. Only then build the Phase 2 suitability model.
+1. Build the Murang'a HLS seasonal composites and collect 300–600 labelled field polygons.
+2. Fine-tune `muranga_300m_tl.yaml` on an A10G/A100, compare against a Random Forest /
+   XGBoost baseline, and report per-class / per-stratum metrics + an uncertainty map.
+3. Only then build the Phase 2 suitability model.
