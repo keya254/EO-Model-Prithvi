@@ -96,6 +96,35 @@ uv pip install --python .venv/bin/python -e ".[modal]"
 Checkpoints for epochs 9, 19 and 29 are committed to the `muranga-outputs` Volume;
 the epoch 29 full checkpoint and state dict are also on Hugging Face.
 
+## Run predictions on a chip
+
+Download the trained checkpoint and predict a single HLS chip:
+
+```bash
+.venv/bin/hf download keya254/EO-Model-Prithvi \
+  multicrop_300m_tl/version_0/checkpoints/epoch=29.ckpt --local-dir outputs_hf
+
+.venv/bin/python scripts/predict.py \
+  --checkpoint outputs_hf/multicrop_300m_tl/version_0/checkpoints/epoch=29.ckpt \
+  --input data/multicrop/validation_chips/chip_142_475_merged.tif \
+  --dates 2019-05-01,2019-07-01,2019-09-01
+```
+
+This writes `<chip>_pred.tif` (uint8 class ids with a colour table) and
+`<chip>_pred.png` (RGB + prediction + legend) next to the input. The input must be an
+18-band `*_merged.tif` with the band order `BLUE, GREEN, RED, NIR_NARROW, SWIR_1,
+SWIR_2` per date. Predictions run at 224×224 and are resized back to the source grid.
+For a Murang'a checkpoint, also pass the matching model config and class list:
+
+```bash
+.venv/bin/python scripts/predict.py \
+  --checkpoint outputs_hf/muranga_300m_tl/version_0/checkpoints/epoch=49.ckpt \
+  --config configs/muranga_300m_tl.yaml \
+  --classes-yaml configs/muranga_classes.yaml \
+  --input data/muranga/validation_chips/chip_001_merged.tif \
+  --dates 2024-03-01,2024-06-01,2024-09-01
+```
+
 ## Local setup
 
 ```bash
@@ -166,6 +195,7 @@ modal_app.py               # Modal.com download + GPU training + HF upload
 scripts/
   make_synthetic_dataset.py
   download_baseline_data.py
+  predict.py                 # chip -> prediction GeoTIFF + PNG
 data/                      # gitignored
 outputs/                   # gitignored checkpoints/logs
 ```

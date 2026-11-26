@@ -5,6 +5,8 @@ __pycache__/
 
 data/
 outputs/
+outputs_hf/
+*.ckpt
 logs/
 wandb/
 
