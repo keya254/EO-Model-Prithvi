@@ -1,0 +1,111 @@
+# Official Prithvi-EO-2.0 multi-temporal crop segmentation baseline.
+# Data: https://huggingface.co/datasets/ibm-nasa-geospatial/multi-temporal-crop-classification
+# Reproduces configs/multicrop.yaml from NASA-IMPACT/Prithvi-EO-2.0 using the
+# 300M-TL backbone (uses time + location metadata).
+#
+# Run:  terratorch fit -c configs/multicrop_300m_tl.yaml
+# Override epochs:  terratorch fit -c configs/multicrop_300m_tl.yaml --trainer.max_epochs 30
+
+seed_everything: 0
+trainer:
+  accelerator: auto
+  strategy: auto
+  devices: auto
+  num_nodes: 1
+  precision: 16-mixed
+  logger:
+    class_path: lightning.pytorch.loggers.TensorBoardLogger
+    init_args:
+      save_dir: outputs
+      name: multicrop_300m_tl
+  callbacks:
+    - class_path: lightning.pytorch.callbacks.LearningRateMonitor
+      init_args:
+        logging_interval: epoch
+    - class_path: lightning.pytorch.callbacks.EarlyStopping
+      init_args:
+        patience: 20
+        monitor: val/loss
+  max_epochs: 125
+  check_val_every_n_epoch: 10
+  log_every_n_steps: 50
+  enable_checkpointing: true
+  default_root_dir: outputs
+
+data:
+  class_path: terratorch.datamodules.MultiTemporalCropClassificationDataModule
+  init_args:
+    batch_size: 8
+    num_workers: 8
+    reduce_zero_label: true
+    expand_temporal_dimension: true
+    use_metadata: true
+    bands:
+      - BLUE
+      - GREEN
+      - RED
+      - NIR_NARROW
+      - SWIR_1
+      - SWIR_2
+    train_transform:
+      - class_path: terratorch.datasets.transforms.FlattenTemporalIntoChannels
+      - class_path: albumentations.HorizontalFlip
+      - class_path: albumentations.pytorch.ToTensorV2
+      - class_path: terratorch.datasets.transforms.UnflattenTemporalFromChannels
+        init_args:
+          n_timesteps: 3
+    val_transform:
+      - class_path: terratorch.datasets.transforms.FlattenTemporalIntoChannels
+      - class_path: albumentations.pytorch.ToTensorV2
+      - class_path: terratorch.datasets.transforms.UnflattenTemporalFromChannels
+        init_args:
+          n_timesteps: 3
+    data_root: data/multicrop
+
+model:
+  class_path: terratorch.tasks.SemanticSegmentationTask
+  init_args:
+    model_args:
+      backbone: prithvi_eo_v2_300_tl
+      backbone_pretrained: true
+      backbone_bands:
+        - BLUE
+        - GREEN
+        - RED
+        - NIR_NARROW
+        - SWIR_1
+        - SWIR_2
+      backbone_coords_encoding:
+        - time
+        - location
+      backbone_num_frames: 3
+      decoder: UperNetDecoder
+      decoder_channels: 256
+      num_classes: 13
+      head_dropout: 0.1
+      rescale: true
+      necks:
+        - name: SelectIndices
+          indices: [5, 11, 17, 23]   # prithvi_eo_v2_300
+        - name: ReshapeTokensToImage
+          effective_time_dim: 3
+    loss: ce
+    ignore_index: -1
+    class_weights:
+      [0.386375, 0.661126, 0.548184, 0.640482, 0.876862, 0.925186,
+       3.249462, 1.542289, 2.175141, 2.272419, 3.062762, 3.626097, 1.198702]
+    freeze_backbone: false
+    freeze_decoder: false
+    model_factory: EncoderDecoderFactory
+
+optimizer:
+  class_path: torch.optim.AdamW
+  init_args:
+    lr: 0.0003
+    weight_decay: 0.35
+
+lr_scheduler:
+  class_path: torch.optim.lr_scheduler.StepLR
+  init_args:
+    step_size: 10
+    gamma: 0.9

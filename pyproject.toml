@@ -1,0 +1,27 @@
+[project]
+name = "muranga-crop-model"
+version = "0.1.0"
+description = "Murang'a crop-identification pilot using Prithvi-EO-2.0 with HLS/Sentinel-2 time series"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "numpy<2",
+    "torch>=2.2",
+    "torchvision",
+    "terratorch>=1.2",
+    "lightning",
+    "rasterio",
+    "rioxarray",
+    "pystac-client",
+    "stackstac",
+    "huggingface_hub",
+    "pandas",
+    "matplotlib",
+    "scikit-learn",
+]
+
+[project.optional-dependencies]
+modal = ["modal", "cbor2<6"]
+
+[tool.uv]
+# On Intel macOS the newest available torch wheel is 2.2.2 (CPU only).
+# Do GPU training on Colab (T4) or a Linux CUDA host instead.

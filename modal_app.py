@@ -1,0 +1,244 @@
+"""Run the Murang'a crop-model baseline on Modal.com GPUs.
+
+Setup (one time):
+    uv pip install --python .venv/bin/python -e ".[modal]"
+    .venv/bin/modal setup          # browser login, stores ~/.modal.toml
+
+Download the 11.8 GB baseline dataset into a persistent Modal Volume:
+    .venv/bin/modal run modal_app.py::download_baseline
+
+Train on an A10G (edit the gpu= decorator for T4 / L4 / A100):
+    .venv/bin/modal run modal_app.py::train --epochs 30
+
+Or via the local entrypoint:
+    .venv/bin/modal run modal_app.py --action download
+    .venv/bin/modal run modal_app.py --action train --epochs 30
+
+Logs/checkpoints persist in the "muranga-outputs" Volume. Download them with:
+    .venv/bin/modal volume get muranga-outputs / ./outputs_modal
+
+Publish the trained baseline to Hugging Face (needs a Modal secret named "huggingface"
+containing HF_TOKEN):
+    .venv/bin/modal run modal_app.py::upload_hf
+"""
+
+import subprocess
+
+import modal
+
+APP_NAME = "muranga-crop"
+REPO_MOUNT = "/root/eomodel"
+DATA_DIR = "/data/multicrop"
+OUT_DIR = "/outputs"
+HF_REPO = "keya254/EO-Model-Prithvi"
+
+MODEL_CARD = """---
+library_name: terratorch
+tags:
+  - remote-sensing
+  - crop-classification
+  - prithvi
+  - semantic-segmentation
+  - terratorch
+license: apache-2.0
+---
+
+# Prithvi-EO-2.0-300M crop classification baseline
+
+Fine-tuned **Prithvi-EO-2.0-300M-TL** with a UperNet decoder on the public
+IBM/NASA multi-temporal crop classification dataset (13 classes, 6 HLS bands,
+3 dates, 30 m). Trained for 30 epochs on a single NVIDIA A10G via Modal.
+
+## Results (validation split)
+
+| Metric | Epoch 19 | Epoch 29 |
+| --- | --- | --- |
+| Loss | 1.316 | 1.242 |
+| mIoU | 0.330 | **0.335** |
+| F1 | 0.493 | **0.499** |
+| Pixel accuracy | 0.505 | **0.508** |
+
+## Files
+
+- `multicrop_300m_tl/version_0/checkpoints/epoch=29.ckpt` - full Lightning checkpoint
+- `multicrop_300m_tl/version_0/checkpoints/epoch=29_state_dict.ckpt` - model weights only
+- `multicrop_300m_tl/version_0/*.yaml` - resolved training config
+- `multicrop_300m_tl/version_0/events.out.tfevents.*` - TensorBoard logs
+
+## Usage
+
+```python
+from terratorch.tasks import SemanticSegmentationTask
+
+task = SemanticSegmentationTask.load_from_checkpoint(
+    "multicrop_300m_tl/version_0/checkpoints/epoch=29.ckpt",
+    map_location="cpu",
+)
+model = task.model.eval()
+```
+
+Reproduce with the training code: https://github.com/keya254/EO-Model-Prithvi
+"""
+
+# CUDA base image already ships torch; install the TerraTorch stack on top.
+image = (
+    modal.Image.from_registry("pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime")
+    .pip_install(
+        "numpy>=2.2",
+        "brotli>=1.2.0",
+        "terratorch==1.2.11",
+        "lightning",
+        "rasterio",
+        "rioxarray",
+        "pystac-client",
+        "stackstac",
+        "huggingface_hub",
+        "pandas",
+        "matplotlib",
+        "scikit-learn",
+    )
+    .add_local_dir(
+        ".",
+        remote_path=REPO_MOUNT,
+        ignore=[".venv", ".git", "data", "outputs", "**/__pycache__"],
+    )
+)
+
+data_vol = modal.Volume.from_name("muranga-data", create_if_missing=True)
+out_vol = modal.Volume.from_name("muranga-outputs", create_if_missing=True)
+hf_cache_vol = modal.Volume.from_name("muranga-hf-cache", create_if_missing=True)
+
+app = modal.App(APP_NAME)
+
+
+@app.function(
+    image=image,
+    volumes={"/data": data_vol},
+    timeout=2 * 60 * 60,
+    retries=2,
+)
+def download_baseline(split: str = "both") -> str:
+    """Download + extract the public HLS crop dataset into the data Volume."""
+    cmd = [
+        "python",
+        f"{REPO_MOUNT}/scripts/download_baseline_data.py",
+        "--out",
+        DATA_DIR,
+        "--split",
+        split,
+    ]
+    subprocess.run(cmd, cwd=REPO_MOUNT, check=True)
+    data_vol.commit()
+    return f"Dataset ready at {DATA_DIR} (split={split})"
+
+
+@app.function(
+    image=image,
+    volumes={"/data": data_vol},
+    timeout=30 * 60,
+)
+def fix_layout() -> str:
+    """Flatten nested chip dirs and drop macOS AppleDouble files in the data Volume."""
+    import shutil
+    from pathlib import Path
+
+    root = Path(DATA_DIR)
+    for split in ("training", "validation"):
+        dest = root / f"{split}_chips"
+        if not dest.is_dir():
+            continue
+        for junk in list(dest.rglob("._*")):
+            junk.unlink()
+        nested = dest / f"{split}_chips"
+        if nested.is_dir():
+            for item in list(nested.iterdir()):
+                if item.name.startswith("._"):
+                    item.unlink()
+                else:
+                    shutil.move(str(item), str(dest / item.name))
+            nested.rmdir()
+    data_vol.commit()
+    return f"Repaired layout under {DATA_DIR}"
+
+
+@app.function(
+    image=image,
+    gpu="A10G",  # 24 GB. Swap for "T4" (16 GB, cheaper) or "A100" if needed.
+    volumes={
+        "/data": data_vol,
+        "/outputs": out_vol,
+        "/root/.cache/huggingface": hf_cache_vol,
+    },
+    timeout=8 * 60 * 60,
+)
+def train(
+    epochs: int = 30,
+    config: str = "configs/multicrop_300m_tl.yaml",
+    batch_size: int = 8,
+) -> str:
+    """Fine-tune Prithvi-EO-2.0-300M-TL headless on a Modal GPU."""
+    data_vol.reload()
+    hf_cache_vol.reload()
+    cmd = [
+        "terratorch",
+        "fit",
+        "-c",
+        f"{REPO_MOUNT}/{config}",
+        "--data.init_args.data_root",
+        DATA_DIR,
+        "--data.init_args.batch_size",
+        str(batch_size),
+        "--trainer.default_root_dir",
+        OUT_DIR,
+        "--trainer.logger.init_args.save_dir",
+        OUT_DIR,
+        "--trainer.max_epochs",
+        str(epochs),
+        "--trainer.devices",
+        "1",
+    ]
+    subprocess.run(cmd, cwd=REPO_MOUNT, check=True)
+    out_vol.commit()
+    hf_cache_vol.commit()
+    return f"Training finished for {config} ({epochs} epochs)"
+
+
+@app.function(
+    image=image,
+    volumes={"/outputs": out_vol},
+    secrets=[modal.Secret.from_name("huggingface")],
+    timeout=2 * 60 * 60,
+)
+def upload_hf(repo_id: str = HF_REPO) -> str:
+    """Upload the latest checkpoint, configs and logs to a Hugging Face model repo."""
+    from huggingface_hub import HfApi, create_repo
+
+    api = HfApi()
+    create_repo(repo_id, repo_type="model", exist_ok=True, private=False)
+    api.upload_folder(
+        repo_id=repo_id,
+        repo_type="model",
+        folder_path=OUT_DIR,
+        allow_patterns=["*.yaml", "*events.out.tfevents.*", "*epoch=29*.ckpt"],
+        commit_message="Upload Prithvi-EO-2.0-300M crop baseline (30 epochs)",
+    )
+    api.upload_file(
+        path_or_fileobj=MODEL_CARD.encode(),
+        path_in_repo="README.md",
+        repo_id=repo_id,
+        repo_type="model",
+        commit_message="Add model card",
+    )
+    return f"Uploaded to https://huggingface.co/{repo_id}"
+
+
+@app.local_entrypoint()
+def main(action: str = "download", epochs: int = 30, split: str = "both") -> None:
+    if action == "download":
+        print(download_baseline.remote(split=split))
+    elif action == "train":
+        print(train.remote(epochs=epochs))
+    elif action == "upload":
+        print(upload_hf.remote())
+    else:
+        raise ValueError(f"Unknown action: {action!r} (use 'download', 'train' or 'upload')")

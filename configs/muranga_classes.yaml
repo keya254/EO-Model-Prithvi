@@ -1,0 +1,20 @@
+# Murang'a Phase 1 class list (label id = row number, 1-based).
+# The datamodule uses reduce_zero_label=true, so masks must be written with
+# these 1..13 values and it will shift them to 0..12 internally.
+#
+# IMPORTANT: merge classes that cannot be reliably labelled or separated.
+# A reliable 8-class map is more useful than an unreliable 20-class map.
+classes:
+  1: Maize
+  2: Beans and other common legumes
+  3: Tea
+  4: Coffee
+  5: Banana
+  6: Avocado and other tree crops
+  7: Pineapple
+  8: Irish potato and other root/tuber crops
+  9: Vegetables or horticulture
+  10: Pasture/dairy land
+  11: Forest or natural vegetation
+  12: Built-up, bare soil, and roads
+  13: Water/wetland
