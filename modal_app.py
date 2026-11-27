@@ -57,23 +57,23 @@ license: apache-2.0
 
 Fine-tuned **Prithvi-EO-2.0-300M-TL** with a UperNet decoder on the public
 IBM/NASA multi-temporal crop classification dataset (13 classes, 6 HLS bands,
-3 dates, 30 m). Trained for 30 epochs on a single NVIDIA A10G via Modal.
+3 dates, 30 m). Trained for 60 epochs on a single NVIDIA A10G via Modal.
 
 ## Results (validation split)
 
-| Metric | Epoch 19 | Epoch 29 |
-| --- | --- | --- |
-| Loss | 1.316 | 1.242 |
-| mIoU | 0.330 | **0.335** |
-| F1 | 0.493 | **0.499** |
-| Pixel accuracy | 0.505 | **0.508** |
+| Metric | Epoch 29 | Epoch 39 | Epoch 49 |
+| --- | --- | --- | --- |
+| Loss | 1.242 | 1.245 | **1.231** |
+| mIoU | 0.335 | **0.358** | 0.358 |
+| F1 | 0.499 | **0.525** | 0.524 |
+| Pixel accuracy | 0.508 | 0.533 | **0.535** |
 
 ## Files
 
-- `multicrop_300m_tl/version_0/checkpoints/epoch=29.ckpt` - full Lightning checkpoint
-- `multicrop_300m_tl/version_0/checkpoints/epoch=29_state_dict.ckpt` - model weights only
-- `multicrop_300m_tl/version_0/*.yaml` - resolved training config
-- `multicrop_300m_tl/version_0/events.out.tfevents.*` - TensorBoard logs
+- `multicrop_300m_tl/version_1/checkpoints/epoch=49.ckpt` - full Lightning checkpoint (best val loss)
+- `multicrop_300m_tl/version_1/checkpoints/epoch=49_state_dict.ckpt` - model weights only
+- `multicrop_300m_tl/version_1/*.yaml` - resolved training config
+- `multicrop_300m_tl/version_1/events.out.tfevents.*` - TensorBoard logs
 
 ## Usage
 
@@ -81,7 +81,7 @@ IBM/NASA multi-temporal crop classification dataset (13 classes, 6 HLS bands,
 from terratorch.tasks import SemanticSegmentationTask
 
 task = SemanticSegmentationTask.load_from_checkpoint(
-    "multicrop_300m_tl/version_0/checkpoints/epoch=29.ckpt",
+    "multicrop_300m_tl/version_1/checkpoints/epoch=49.ckpt",
     map_location="cpu",
 )
 model = task.model.eval()
@@ -300,23 +300,31 @@ def upload_hf(repo_id: str = HF_REPO) -> str:
     """Upload the latest checkpoint, configs and logs to a Hugging Face model repo."""
     from huggingface_hub import HfApi, create_repo
 
+    checkpoint, epoch = latest_checkpoint()
+    if checkpoint is None:
+        raise FileNotFoundError(f"No checkpoint found under {OUT_DIR}")
+
     api = HfApi()
     create_repo(repo_id, repo_type="model", exist_ok=True, private=False)
     api.upload_folder(
         repo_id=repo_id,
         repo_type="model",
         folder_path=OUT_DIR,
-        allow_patterns=["*.yaml", "*events.out.tfevents.*", "*epoch=29*.ckpt"],
-        commit_message="Upload Prithvi-EO-2.0-300M crop baseline (30 epochs)",
+        allow_patterns=[
+            "*.yaml",
+            "*events.out.tfevents.*",
+            f"*epoch={epoch}*.ckpt",
+        ],
+        commit_message=f"Upload Prithvi-EO-2.0-300M crop baseline (epoch {epoch})",
     )
     api.upload_file(
         path_or_fileobj=MODEL_CARD.encode(),
         path_in_repo="README.md",
         repo_id=repo_id,
         repo_type="model",
-        commit_message="Add model card",
+        commit_message="Update model card",
     )
-    return f"Uploaded to https://huggingface.co/{repo_id}"
+    return f"Uploaded epoch {epoch} to https://huggingface.co/{repo_id}"
 
 
 @app.local_entrypoint()

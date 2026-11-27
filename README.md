@@ -16,7 +16,7 @@ volumes.
 
 - Code: <https://github.com/keya254/EO-Model-Prithvi>
 - Weights + model card: <https://huggingface.co/keya254/EO-Model-Prithvi>
-- Best baseline (30 epochs, A10G): **mIoU 0.335 · F1 0.499 · pixel accuracy 0.508**
+- Best baseline (60 epochs, A10G): **mIoU 0.358 · F1 0.524 · pixel accuracy 0.535**
 
 ## Status
 
@@ -85,16 +85,19 @@ uv pip install --python .venv/bin/python -e ".[modal]"
   `.venv/bin/modal run modal_app.py::train --config configs/muranga_300m_tl.yaml --epochs 50`
   once `data/muranga` exists in the Volume.
 
-### Baseline results (30 epochs, A10G)
+### Baseline results (60 epochs, A10G)
 
 | Epoch | Val loss | mIoU | F1 | Pixel accuracy |
 | --- | --- | --- | --- | --- |
 | 9 | 1.333 | 0.308 | 0.468 | 0.470 |
 | 19 | 1.316 | 0.330 | 0.493 | 0.505 |
-| 29 | **1.242** | **0.335** | **0.499** | **0.508** |
+| 29 | 1.242 | 0.335 | 0.499 | 0.508 |
+| 39 | 1.245 | **0.358** | **0.525** | 0.533 |
+| 49 | **1.231** | 0.358 | 0.524 | **0.535** |
 
-Checkpoints for epochs 9, 19 and 29 are committed to the `muranga-outputs` Volume;
-the epoch 29 full checkpoint and state dict are also on Hugging Face.
+The best checkpoint by validation loss is **epoch 49** (`version_1`). Gains flatten
+after epoch 39, so further epochs give little improvement. Checkpoints are in the
+`muranga-outputs` Volume; the epoch 49 full checkpoint and state dict are on Hugging Face.
 
 ### Continue training, then evaluate
 
@@ -102,8 +105,8 @@ Resume from the latest checkpoint in the Volume (the `--epochs` value is the new
 **total**, not an increment):
 
 ```bash
-# Continue the baseline from epoch 29 to 60
-.venv/bin/modal run modal_app.py::train --epochs 60 --resume
+# Continue from the best checkpoint to a new total (e.g. 80)
+.venv/bin/modal run modal_app.py::train --epochs 80 --resume
 
 # Full validation pass on the validation split (prints loss, mIoU, F1, per-class scores)
 .venv/bin/modal run modal_app.py::evaluate
@@ -119,10 +122,10 @@ Download the trained checkpoint and predict a single HLS chip:
 
 ```bash
 .venv/bin/hf download keya254/EO-Model-Prithvi \
-  multicrop_300m_tl/version_0/checkpoints/epoch=29.ckpt --local-dir outputs_hf
+  multicrop_300m_tl/version_1/checkpoints/epoch=49.ckpt --local-dir outputs_hf
 
 .venv/bin/python scripts/predict.py \
-  --checkpoint outputs_hf/multicrop_300m_tl/version_0/checkpoints/epoch=29.ckpt \
+  --checkpoint outputs_hf/multicrop_300m_tl/version_1/checkpoints/epoch=49.ckpt \
   --input data/multicrop/validation_chips/chip_142_475_merged.tif \
   --dates 2019-05-01,2019-07-01,2019-09-01
 ```

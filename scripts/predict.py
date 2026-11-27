@@ -9,10 +9,10 @@ Outputs, written next to the input by default:
 
 Example:
     .venv/bin/hf download keya254/EO-Model-Prithvi \\
-        multicrop_300m_tl/version_0/checkpoints/epoch=29.ckpt --local-dir outputs_hf
+        multicrop_300m_tl/version_1/checkpoints/epoch=49.ckpt --local-dir outputs_hf
 
     .venv/bin/python scripts/predict.py \\
-        --checkpoint outputs_hf/multicrop_300m_tl/version_0/checkpoints/epoch=29.ckpt \\
+        --checkpoint outputs_hf/multicrop_300m_tl/version_1/checkpoints/epoch=49.ckpt \\
         --input data/multicrop/validation_chips/chip_142_475_merged.tif \\
         --dates 2019-05-01,2019-07-01,2019-09-01
 """
@@ -39,7 +39,7 @@ from terratorch.tasks import SemanticSegmentationTask
 
 BANDS = ("BLUE", "GREEN", "RED", "NIR_NARROW", "SWIR_1", "SWIR_2")
 DEFAULT_CHECKPOINT = (
-    "outputs_hf/multicrop_300m_tl/version_0/checkpoints/epoch=29.ckpt"
+    "outputs_hf/multicrop_300m_tl/version_1/checkpoints/epoch=49.ckpt"
 )
 
 PALETTE = [
@@ -148,10 +148,10 @@ def main() -> None:
         raise FileNotFoundError(
             f"{checkpoint} not found. Download the full checkpoint with:\n"
             f"  .venv/bin/hf download keya254/EO-Model-Prithvi "
-            f"multicrop_300m_tl/version_0/checkpoints/epoch=29.ckpt --local-dir outputs_hf"
+            f"multicrop_300m_tl/version_1/checkpoints/epoch=49.ckpt --local-dir outputs_hf"
         )
     if "state_dict" in checkpoint.name:
-        raise ValueError("Use the full epoch=29.ckpt; the *_state_dict.ckpt file cannot rebuild the Lightning task")
+        raise ValueError("Use the full epoch=49.ckpt; the *_state_dict.ckpt file cannot rebuild the Lightning task")
 
     device = resolve_device(args.device)
     print(f"Loading {checkpoint} on {device}")
