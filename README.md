@@ -96,6 +96,23 @@ uv pip install --python .venv/bin/python -e ".[modal]"
 Checkpoints for epochs 9, 19 and 29 are committed to the `muranga-outputs` Volume;
 the epoch 29 full checkpoint and state dict are also on Hugging Face.
 
+### Continue training, then evaluate
+
+Resume from the latest checkpoint in the Volume (the `--epochs` value is the new
+**total**, not an increment):
+
+```bash
+# Continue the baseline from epoch 29 to 60
+.venv/bin/modal run modal_app.py::train --epochs 60 --resume
+
+# Full validation pass on the validation split (prints loss, mIoU, F1, per-class scores)
+.venv/bin/modal run modal_app.py::evaluate
+```
+
+Every validation epoch writes a new checkpoint, and early stopping (patience 20) stops
+runs that stop improving. Pull the new outputs with
+`.venv/bin/modal volume get muranga-outputs / ./outputs_modal`.
+
 ## Run predictions on a chip
 
 Download the trained checkpoint and predict a single HLS chip:

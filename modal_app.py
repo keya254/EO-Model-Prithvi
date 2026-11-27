@@ -10,9 +10,17 @@ Download the 11.8 GB baseline dataset into a persistent Modal Volume:
 Train on an A10G (edit the gpu= decorator for T4 / L4 / A100):
     .venv/bin/modal run modal_app.py::train --epochs 30
 
+Continue from the latest checkpoint (epochs is the new total):
+    .venv/bin/modal run modal_app.py::train --epochs 60 --resume
+
+Run a full validation pass and print metrics:
+    .venv/bin/modal run modal_app.py::evaluate
+
 Or via the local entrypoint:
     .venv/bin/modal run modal_app.py --action download
     .venv/bin/modal run modal_app.py --action train --epochs 30
+    .venv/bin/modal run modal_app.py --action resume --epochs 60
+    .venv/bin/modal run modal_app.py --action evaluate
 
 Logs/checkpoints persist in the "muranga-outputs" Volume. Download them with:
     .venv/bin/modal volume get muranga-outputs / ./outputs_modal
@@ -22,7 +30,9 @@ containing HF_TOKEN):
     .venv/bin/modal run modal_app.py::upload_hf
 """
 
+import re
 import subprocess
+from pathlib import Path
 
 import modal
 
@@ -100,7 +110,16 @@ image = (
     .add_local_dir(
         ".",
         remote_path=REPO_MOUNT,
-        ignore=[".venv", ".git", "data", "outputs", "**/__pycache__"],
+        ignore=[
+            ".venv",
+            ".git",
+            "data",
+            "outputs",
+            "outputs_hf",
+            "outputs_modal",
+            "**/*.ckpt",
+            "**/__pycache__",
+        ],
     )
 )
 
@@ -161,6 +180,18 @@ def fix_layout() -> str:
     return f"Repaired layout under {DATA_DIR}"
 
 
+def latest_checkpoint(root: str = OUT_DIR) -> tuple[str | None, int]:
+    """Return the full Lightning checkpoint with the highest epoch, if any."""
+    best, best_epoch = None, -1
+    for path in Path(root).rglob("epoch=*.ckpt"):
+        if path.name.endswith("_state_dict.ckpt"):
+            continue
+        match = re.search(r"epoch=(\d+)", path.name)
+        if match and int(match.group(1)) > best_epoch:
+            best, best_epoch = str(path), int(match.group(1))
+    return best, best_epoch
+
+
 @app.function(
     image=image,
     gpu="A10G",  # 24 GB. Swap for "T4" (16 GB, cheaper) or "A100" if needed.
@@ -175,9 +206,15 @@ def train(
     epochs: int = 30,
     config: str = "configs/multicrop_300m_tl.yaml",
     batch_size: int = 8,
+    resume: bool = False,
 ) -> str:
-    """Fine-tune Prithvi-EO-2.0-300M-TL headless on a Modal GPU."""
+    """Fine-tune Prithvi-EO-2.0-300M-TL headless on a Modal GPU.
+
+    Set ``resume=True`` to continue from the highest-epoch checkpoint in the
+    outputs Volume (``epochs`` is the new total, not an increment).
+    """
     data_vol.reload()
+    out_vol.reload()
     hf_cache_vol.reload()
     cmd = [
         "terratorch",
@@ -197,10 +234,60 @@ def train(
         "--trainer.devices",
         "1",
     ]
+    if resume:
+        checkpoint, last_epoch = latest_checkpoint()
+        if checkpoint is None:
+            print("No checkpoint found; starting training from scratch")
+        else:
+            if epochs <= last_epoch:
+                raise ValueError(f"--epochs must be greater than {last_epoch} when resuming")
+            print(f"Resuming from {checkpoint} (epoch {last_epoch})")
+            cmd += ["--ckpt_path", checkpoint]
     subprocess.run(cmd, cwd=REPO_MOUNT, check=True)
     out_vol.commit()
     hf_cache_vol.commit()
     return f"Training finished for {config} ({epochs} epochs)"
+
+
+@app.function(
+    image=image,
+    gpu="A10G",
+    volumes={
+        "/data": data_vol,
+        "/outputs": out_vol,
+        "/root/.cache/huggingface": hf_cache_vol,
+    },
+    timeout=2 * 60 * 60,
+)
+def evaluate(
+    config: str = "configs/multicrop_300m_tl.yaml",
+    batch_size: int = 8,
+    checkpoint: str = "",
+) -> str:
+    """Run a full validation pass for the latest (or given) checkpoint."""
+    data_vol.reload()
+    out_vol.reload()
+    hf_cache_vol.reload()
+    if not checkpoint:
+        checkpoint, _ = latest_checkpoint()
+    if not checkpoint:
+        raise FileNotFoundError(f"No checkpoint found under {OUT_DIR}")
+    cmd = [
+        "terratorch",
+        "validate",
+        "-c",
+        f"{REPO_MOUNT}/{config}",
+        "--data.init_args.data_root",
+        DATA_DIR,
+        "--data.init_args.batch_size",
+        str(batch_size),
+        "--trainer.devices",
+        "1",
+        "--ckpt_path",
+        checkpoint,
+    ]
+    subprocess.run(cmd, cwd=REPO_MOUNT, check=True)
+    return f"Validation finished for {checkpoint}"
 
 
 @app.function(
@@ -233,12 +320,23 @@ def upload_hf(repo_id: str = HF_REPO) -> str:
 
 
 @app.local_entrypoint()
-def main(action: str = "download", epochs: int = 30, split: str = "both") -> None:
+def main(
+    action: str = "download",
+    epochs: int = 30,
+    split: str = "both",
+    resume: bool = False,
+) -> None:
     if action == "download":
         print(download_baseline.remote(split=split))
     elif action == "train":
-        print(train.remote(epochs=epochs))
+        print(train.remote(epochs=epochs, resume=resume))
+    elif action == "resume":
+        print(train.remote(epochs=epochs, resume=True))
+    elif action == "evaluate":
+        print(evaluate.remote())
     elif action == "upload":
         print(upload_hf.remote())
     else:
-        raise ValueError(f"Unknown action: {action!r} (use 'download', 'train' or 'upload')")
+        raise ValueError(
+            f"Unknown action: {action!r} (use 'download', 'train', 'resume', 'evaluate' or 'upload')"
+        )
